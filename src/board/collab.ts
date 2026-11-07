@@ -6,6 +6,7 @@ import { LOCAL_ORIGIN } from './types';
 import type { LiveStroke, RemoteCursor } from './engine';
 
 export const REMOTE_ORIGIN = 'remote';
+const CURSOR_IDLE_MS = 10_000; // hide a collaborator's cursor after this long without movement
 
 export type Peer = { key: string; userId: string; name: string; color: string; joinedAt: number };
 
@@ -64,11 +65,12 @@ export class BoardCollab {
       .on('broadcast', { event: 'cursor' }, ({ payload }) => {
         const peer = this.peers.get(payload.k);
         if (!peer) return;
-        if (payload.x === null) this.cursors.delete(payload.k);
-        else this.cursors.set(payload.k, { x: payload.x, y: payload.y, name: peer.name, color: peer.color });
+        if (payload.x === null) { this.cursors.delete(payload.k); this.seen.delete(payload.k); }
+        else { this.cursors.set(payload.k, { x: payload.x, y: payload.y, name: peer.name, color: peer.color }); this.seen.set(payload.k, Date.now()); }
         this.onCursors?.(new Map(this.cursors));
       })
       .on('broadcast', { event: 'live' }, ({ payload }) => {
+        if (payload.s) this.liveSeen.set(payload.k, Date.now()); else this.liveSeen.delete(payload.k);
         this.onLive?.(payload.k, payload.s);
       })
       .on('presence', { event: 'sync' }, () => this.syncPresence())
@@ -81,6 +83,30 @@ export class BoardCollab {
       });
 
     doc.on('update', this.onUpdate);
+
+    // Stop showing our cursor when we switch tab / leave the window.
+    document.addEventListener('visibilitychange', this.onHidden);
+    window.addEventListener('blur', this.onBlur);
+    // Remove collaborators' cursors / live strokes that stopped updating (sleeping laptop,
+    // pen lifted out of range, lost connection), instead of leaving them frozen.
+    this.sweepTimer = window.setInterval(() => this.sweep(), 2000);
+  }
+
+  private seen = new Map<string, number>();
+  private liveSeen = new Map<string, number>();
+  private sweepTimer = 0;
+  private onHidden = () => { if (document.visibilityState === 'hidden') this.onBlur(); };
+  private onBlur = () => { this.sendCursor(null); this.sendLive(null); };
+  private sweep() {
+    const now = Date.now();
+    let changed = false;
+    for (const [k, t] of this.seen) {
+      if (now - t > CURSOR_IDLE_MS) { this.seen.delete(k); this.cursors.delete(k); changed = true; }
+    }
+    if (changed) this.onCursors?.(new Map(this.cursors));
+    for (const [k, t] of this.liveSeen) {
+      if (now - t > CURSOR_IDLE_MS) { this.liveSeen.delete(k); this.onLive?.(k, null); }
+    }
   }
 
   private onUpdate = (u: Uint8Array, origin: unknown) => {
@@ -135,6 +161,9 @@ export class BoardCollab {
   }
 
   destroy() {
+    clearInterval(this.sweepTimer);
+    document.removeEventListener('visibilitychange', this.onHidden);
+    window.removeEventListener('blur', this.onBlur);
     clearTimeout(this.cursorTimer);
     clearTimeout(this.liveTimer);
     this.doc.off('update', this.onUpdate);
