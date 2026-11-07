@@ -35,8 +35,10 @@ export class BoardCollab {
   constructor(
     boardId: string,
     private doc: Y.Doc,
-    me: { id: string; name: string; color: string },
+    private me: { id: string; name: string; color: string },
     ready: Promise<void>,
+    /** Whether a user may change the board right now (lock, roles). Checked for every update sent and received. */
+    private canEdit: (userId: string | undefined) => boolean = () => true,
   ) {
     this.key = `${me.id}:${Math.random().toString(36).slice(2, 8)}`;
     this.ch = supabase.channel(`board:${boardId}`, {
@@ -45,17 +47,19 @@ export class BoardCollab {
 
     this.ch
       .on('broadcast', { event: 'y' }, ({ payload }) => {
+        if (!this.canEdit(payload.by)) return; // e.g. a collaborator drawing on a locked board
         Y.applyUpdate(this.doc, fromBase64(payload.u), REMOTE_ORIGIN);
       })
       .on('broadcast', { event: 'sync-req' }, ({ payload }) => {
         const diff = Y.encodeStateAsUpdate(this.doc, fromBase64(payload.sv));
-        this.send('sync-res', { to: payload.from, u: toBase64(diff), sv: toBase64(Y.encodeStateVector(this.doc)) });
+        this.send('sync-res', { to: payload.from, by: this.me.id, u: toBase64(diff), sv: toBase64(Y.encodeStateVector(this.doc)) });
       })
       .on('broadcast', { event: 'sync-res' }, ({ payload }) => {
         if (payload.to !== this.key) return;
-        Y.applyUpdate(this.doc, fromBase64(payload.u), REMOTE_ORIGIN);
+        // A peer who can't edit may hold unsaved changes of their own: don't take their state.
+        if (this.canEdit(payload.by)) Y.applyUpdate(this.doc, fromBase64(payload.u), REMOTE_ORIGIN);
         const back = Y.encodeStateAsUpdate(this.doc, fromBase64(payload.sv));
-        if (back.length > 2) this.send('y', { u: toBase64(back) });
+        if (back.length > 2 && this.canEdit(this.me.id)) this.send('y', { by: this.me.id, u: toBase64(back) });
       })
       .on('broadcast', { event: 'cursor' }, ({ payload }) => {
         const peer = this.peers.get(payload.k);
@@ -80,7 +84,9 @@ export class BoardCollab {
   }
 
   private onUpdate = (u: Uint8Array, origin: unknown) => {
-    if (origin === LOCAL_ORIGIN || origin instanceof Y.UndoManager) this.send('y', { u: toBase64(u) });
+    if ((origin === LOCAL_ORIGIN || origin instanceof Y.UndoManager) && this.canEdit(this.me.id)) {
+      this.send('y', { by: this.me.id, u: toBase64(u) });
+    }
   };
 
   private send(event: string, payload: Record<string, unknown>) {

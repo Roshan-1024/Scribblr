@@ -67,7 +67,10 @@ export default function BoardPage({ boardId, profile }: { boardId: string; profi
   const hasBoard = !!board;
   useEffect(() => {
     if (!hasBoard || !persistRef.current) return;
-    const c = new BoardCollab(boardId, doc, { id: profile.id, name: profile.display_name, color: profile.color }, persistRef.current.ready);
+    const c = new BoardCollab(
+      boardId, doc, { id: profile.id, name: profile.display_name, color: profile.color }, persistRef.current.ready,
+      (uid) => canEditRef.current(uid),
+    );
     c.onPeers = setPeers;
     c.onCursors = (m) => { cursorsRef.current = m; ui.engine.current?.setRemoteCursors(m); };
     c.onLive = (k, st) => ui.engine.current?.setRemoteLive(k, st);
@@ -82,6 +85,9 @@ export default function BoardPage({ boardId, profile }: { boardId: string; profi
   };
   const isOwner = board?.owner_id === profile.id;
   const locked = !!board?.locked;
+  // Who may change the board right now; read by live sync for every update sent/received.
+  const canEditRef = useRef<(uid: string | undefined) => boolean>(() => true);
+  canEditRef.current = (uid) => !!board && (!board.locked || uid === board.owner_id);
 
   useEffect(() => { ui.engine.current?.setUser(profile.id); }, [ui.engine, profile.id, board?.id]);
   useEffect(() => {
