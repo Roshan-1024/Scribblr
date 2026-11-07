@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { supabase } from '../lib/supabase';
+import { isOnline, noteFailure, withDeadline } from '../lib/connectivity';
 import { LOCAL_ORIGIN } from './types';
 import { renderThumbnail } from './thumbnail';
 
@@ -58,7 +59,7 @@ export class BoardPersistence {
   private async load() {
     // Show the cloud copy as soon as it arrives; don't wait for the local (IndexedDB) copy,
     // which can take seconds to open on a fresh browser profile.
-    const { data, error } = await supabase.from('board_docs').select('state').eq('board_id', this.boardId).maybeSingle();
+    const { data, error } = await this.fetchRemote();
     if (this.destroyed) return;
     let remoteSV: Uint8Array | null = null;
     if (!error) {
@@ -77,6 +78,35 @@ export class BoardPersistence {
       const missing = remoteSV ? Y.encodeStateAsUpdate(this.doc, remoteSV) : Y.encodeStateAsUpdate(this.doc);
       if (missing.length > 2 && this.doc.getMap('strokes').size > 0) { this.dirty = true; this.schedule(0); }
     });
+  }
+
+  private async fetchRemote(): Promise<{ data: { state: string } | null; error: unknown }> {
+    if (!isOnline()) return { data: null, error: new Error('offline') };
+    try {
+      const r = await withDeadline(supabase.from('board_docs').select('state').eq('board_id', this.boardId)
+        .abortSignal(AbortSignal.timeout(8000)).maybeSingle(), 9000);
+      if (r.error) noteFailure(r.error);
+      return { data: r.data as { state: string } | null, error: r.error };
+    } catch (e) {
+      noteFailure(e);
+      return { data: null, error: e };
+    }
+  }
+
+  /** After reconnecting: merge the server's copy (others may have changed it) and upload anything it lacks. */
+  async resync() {
+    if (this.destroyed || this.state === 'loading') return;
+    const { data, error } = await this.fetchRemote();
+    if (this.destroyed || error) return;
+    let remoteSV: Uint8Array | null = null;
+    if (data?.state) {
+      const remote = fromBase64(data.state);
+      remoteSV = Y.encodeStateVectorFromUpdate(remote);
+      Y.applyUpdate(this.doc, remote, DB_ORIGIN);
+    }
+    const missing = remoteSV ? Y.encodeStateAsUpdate(this.doc, remoteSV) : Y.encodeStateAsUpdate(this.doc);
+    if (missing.length > 2 && this.doc.getMap('strokes').size > 0) { this.dirty = true; this.schedule(0); }
+    else if (!this.dirty && this.state === 'offline') this.set('saved');
   }
 
   setWritable(v: boolean) {
@@ -108,12 +138,14 @@ export class BoardPersistence {
 
   async flush() {
     if (!this.dirty || this.saving || this.destroyed || !this.canWrite) return;
+    if (!isOnline()) { this.set('offline'); return; } // keep it local; resync() uploads when we're back
     this.saving = true;
     this.dirty = false;
     this.firstDirty = 0;
     this.set('saving');
     const state = toBase64(Y.encodeStateAsUpdate(this.doc));
-    const { error } = await supabase.rpc('save_board_doc', { b: this.boardId, s: state });
+    const { error } = await withDeadline(supabase.rpc('save_board_doc', { b: this.boardId, s: state }), 15000)
+      .catch((e) => { noteFailure(e); return { error: e as { message: string } }; });
     this.saving = false;
     if (error) {
       this.dirty = true;

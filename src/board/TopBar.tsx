@@ -4,22 +4,24 @@ import {
   IconBoard, IconChevronDown, IconChevronRight, IconLock, IconPlus, IconUnlock,
 } from '../components/Icons';
 import {
-  createBoard, createProject, listProjects, listSharedBoards, type Board, type Project,
+  cachedDashboard, createBoard, createProject, listProjects, listSharedBoards, type Board, type Project,
 } from '../lib/api';
 import { errMsg } from '../lib/supabase';
+import { isNetworkError } from '../lib/connectivity';
 import { navigate } from '../router';
 
 type Props = {
   board: Board;
   userId: string;
   isOwner: boolean;
+  online: boolean;
   onRename: (title: string) => void;
   onToggleLock: () => void;
   saveState?: string;
   onError: (msg: string) => void;
 };
 
-export default function TopBar({ board, userId, isOwner, onRename, onToggleLock, saveState, onError }: Props) {
+export default function TopBar({ board, userId, isOwner, online, onRename, onToggleLock, saveState, onError }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -36,19 +38,19 @@ export default function TopBar({ board, userId, isOwner, onRename, onToggleLock,
     <div className="topbar panel">
       <div className="brand" title="Dashboard" onClick={() => navigate('/')}><img src="/mark.svg" alt="" />Scribblr</div>
       <div className="top-sep" />
-      <InlineEdit className="board-name" value={board.title} onSave={onRename} disabled={!isOwner} />
+      <InlineEdit className="board-name" value={board.title} onSave={onRename} disabled={!isOwner || !online} />
       <div className="top-sep" />
       <div style={{ position: 'relative' }} ref={ref}>
         <button className={`top-btn${open ? ' open' : ''}`} onClick={() => setOpen(!open)}>
           Projects <IconChevronDown />
         </button>
-        {open && <ProjectsDropdown currentBoard={board} userId={userId} onError={onError} onClose={() => setOpen(false)} />}
+        {open && <ProjectsDropdown currentBoard={board} userId={userId} online={online} onError={onError} onClose={() => setOpen(false)} />}
       </div>
       <button
         className={`icon-btn${board.locked ? ' locked' : ''}`}
         title={isOwner ? (board.locked ? 'Unlock board' : 'Lock board for everyone') : board.locked ? 'Locked by the board owner' : 'Only the board owner can lock'}
         aria-label="Toggle lock"
-        disabled={!isOwner}
+        disabled={!isOwner || !online}
         onClick={onToggleLock}
         style={!isOwner && board.locked ? { opacity: 1 } : undefined}
       >
@@ -59,8 +61,8 @@ export default function TopBar({ board, userId, isOwner, onRename, onToggleLock,
   );
 }
 
-function ProjectsDropdown({ currentBoard, userId, onError, onClose }: {
-  currentBoard: Board; userId: string; onError: (m: string) => void; onClose: () => void;
+function ProjectsDropdown({ currentBoard, userId, online, onError, onClose }: {
+  currentBoard: Board; userId: string; online: boolean; onError: (m: string) => void; onClose: () => void;
 }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [shared, setShared] = useState<Board[]>([]);
@@ -72,7 +74,10 @@ function ProjectsDropdown({ currentBoard, userId, onError, onClose }: {
   useEffect(() => {
     Promise.all([listProjects(userId), listSharedBoards(userId)])
       .then(([p, s]) => { setProjects(p); setShared(s); })
-      .catch((e) => onError(errMsg(e)));
+      .catch(async (e) => {
+        const cached = isNetworkError(e) ? await cachedDashboard(userId) : undefined; // offline: last saved list
+        if (cached) { setProjects(cached.projects); setShared(cached.shared); } else { setProjects([]); onError(errMsg(e)); }
+      });
   }, [userId, onError]);
 
   const open = (b: Board) => { onClose(); if (b.id !== currentBoard.id) navigate(`/b/${b.id}`); };
@@ -106,7 +111,7 @@ function ProjectsDropdown({ currentBoard, userId, onError, onClose }: {
           <button className="btn" disabled={busy}>Create</button>
         </form>
       ) : (
-        <button className="btn dd-new" onClick={() => setNaming(true)}><IconPlus size={16} /> New Project</button>
+        <button className="btn dd-new" onClick={() => setNaming(true)} disabled={!online} title={online ? undefined : 'Needs internet'}><IconPlus size={16} /> New Project</button>
       )}
 
       {projects === null && <div className="dd-empty">Loading…</div>}
@@ -125,7 +130,7 @@ function ProjectsDropdown({ currentBoard, userId, onError, onClose }: {
                   <IconBoard size={16} /><span className="grow">{b.title}</span>{b.locked && <IconLock size={14} />}
                 </button>
               ))}
-              <button className="dd-row add" onClick={() => newBoard(p.id)} disabled={busy}><IconPlus size={16} /> New board</button>
+              <button className="dd-row add" onClick={() => newBoard(p.id)} disabled={busy || !online}><IconPlus size={16} /> New board</button>
             </div>
           )}
         </div>

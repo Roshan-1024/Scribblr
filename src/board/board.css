@@ -117,6 +117,7 @@
 }
 .top-btn:hover, .top-btn.open { background: var(--hover); }
 .icon-btn.locked { background: var(--yellow-soft); color: #9a6b00; }
+.lock-banner.offline { background: #8a5a00; }
 .lock-banner {
   position: absolute; top: 70px; left: 50%; transform: translateX(-50%); z-index: 15;
   background: var(--ink); color: #fff; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 999px;

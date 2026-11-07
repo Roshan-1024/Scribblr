@@ -7,7 +7,7 @@ type Author = { display_name: string; color: string };
 type Msg = { id: number; user_id: string; body: string; created_at: string; profiles: Author | null };
 
 /** Right-side group chat for everyone with access to the board. */
-export default function ChatPanel({ boardId, me, onError }: { boardId: string; me: Profile; onError: (m: string) => void }) {
+export default function ChatPanel({ boardId, me, onError, online = true }: { boardId: string; me: Profile; onError: (m: string) => void; online?: boolean }) {
   const [open, setOpen] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
@@ -19,7 +19,7 @@ export default function ChatPanel({ boardId, me, onError }: { boardId: string; m
 
   useEffect(() => {
     let alive = true;
-    supabase
+    if (online) supabase
       .from('messages').select('id, user_id, body, created_at, profiles(display_name, color)')
       .eq('board_id', boardId).order('created_at', { ascending: false }).limit(200)
       .then(({ data }) => {
@@ -45,7 +45,7 @@ export default function ChatPanel({ boardId, me, onError }: { boardId: string; m
       })
       .subscribe();
     return () => { alive = false; supabase.removeChannel(ch); };
-  }, [boardId, me.id]);
+  }, [boardId, me.id, online]); // reload history when the connection comes back
 
   useEffect(() => {
     const el = listRef.current;
@@ -101,14 +101,14 @@ export default function ChatPanel({ boardId, me, onError }: { boardId: string; m
         </div>
         <form className="chat-form" onSubmit={send}>
           <textarea
-            className="input" placeholder="Message…" value={text} maxLength={2000}
+            className="input" placeholder={online ? 'Message…' : 'Offline: chat needs internet'} value={text} maxLength={2000} disabled={!online}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
             }}
           />
-          <button className="icon-btn" aria-label="Send" disabled={!text.trim()}><IconSend size={18} /></button>
+          <button className="icon-btn" aria-label="Send" disabled={!text.trim() || !online}><IconSend size={18} /></button>
         </form>
       </aside>
     </>
