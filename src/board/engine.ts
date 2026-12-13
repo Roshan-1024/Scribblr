@@ -89,9 +89,9 @@ export class BoardEngine {
     this.over.className = 'wb-canvas';
     root.append(this.base, this.over);
     this.bctx = this.base.getContext('2d', { alpha: true })!;
-    // desynchronized = lower latency for the layer that shows the stroke being drawn
-    this.octx = (this.over.getContext('2d', { desynchronized: true } as CanvasRenderingContext2DSettings) ||
-      this.over.getContext('2d'))!;
+    // No `desynchronized: true` here: on some GPU drivers (seen on Linux) a desynchronized canvas
+    // loses its transparency and shows solid black, hiding the whole board underneath it.
+    this.octx = this.over.getContext('2d')!;
 
     this.strokes.forEach((s, id) => this.addToCache(id, s));
     const obs = (e: Y.YMapEvent<Stroke>) => {
